@@ -206,7 +206,7 @@ svg.chart { width: 100%; height: auto; display: block; direction: ltr; backgroun
 (function (root) {
 'use strict';
 
-var TF_SEC = { '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400 };
+var TF_SEC = { '5m': 300, '15m': 900, '30m': 1800, '1h': 3600, '4h': 14400, '1d': 86400, '1w': 604800 };
 
 function ema(c, p) {
   var k = 2 / (p + 1), e = c[0].c, out = [e];
@@ -887,12 +887,13 @@ function evalSide(ctx, side, mode) {
 function analyze(p) {
   var ltf = p.ltf, cfg = p.cfg || {}, now = p.now || Date.now();
   var out = { sym: p.sym, tf: p.tf, verdict: 'none', score: 0, reasons: [], warns: [], limit: false };
-  if (!ltf || ltf.length < 80) { out.warns.push('داده کافی نیست'); return out; }
+  var big = p.tf === '1d' || p.tf === '1w';
+  if (!ltf || ltf.length < (p.tf === '1w' ? 50 : 80)) { out.warns.push('داده کافی نیست' + (p.tf === '1w' ? ' (این ارز هنوز ۵۰ هفته کندل نداره)' : '')); return out; }
   var cl = ltf.slice(0, -1);
   var a = atr(cl, 14);
   if (!a) { out.warns.push('داده کافی نیست'); return out; }
   var price = cl[cl.length - 1].c;
-  var b4 = biasOf(p.h4), b1 = p.tf === '1h' ? null : biasOf(p.h1);
+  var b4 = biasOf(p.h4), b1 = (p.tf === '1h' || big) ? null : biasOf(p.h1);
   var htf = combineBias(b4, b1);
   var last60 = cl.slice(-60), hi = -Infinity, lo = Infinity;
   for (var i = 0; i < last60.length; i++) { hi = Math.max(hi, last60[i].h); lo = Math.min(lo, last60[i].l); }
@@ -902,19 +903,19 @@ function analyze(p) {
   var ctx = {
     cl: cl, atr: a, price: price, htf: htf, tf: p.tf,
     fvgs: findFVGs(cl, a), sw: swings(cl, 3),
-    sw1: (p.tf !== '1h' && p.h1 && p.h1.length > 40) ? swings(p.h1.slice(0, -1), 3) : null,
+    sw1: (p.tf !== '1h' && !big && p.h1 && p.h1.length > 40) ? swings(p.h1.slice(0, -1), 3) : null,
     rangeHi: hi, rangeLo: lo, feeRate: (cfg.fee || 0) / 100, newsSoon: soon, btc: p.btc || null, mkt: p.mkt || null, f: cfg.f || null
   };
   if (ctx.f) {
-    ctx.t = (cl[cl.length - 1].t > 1e11 && TF_SEC[p.tf]) ? cl[cl.length - 1].t + TF_SEC[p.tf] * 1000 : 0;
-    ctx.pd = prevDay(cl); ctx.a100 = meanTR(cl, 100); ctx.sw2 = swings(cl, 2);
+    ctx.t = (!big && cl[cl.length - 1].t > 1e11 && TF_SEC[p.tf]) ? cl[cl.length - 1].t + TF_SEC[p.tf] * 1000 : 0;
+    ctx.pd = big ? null : prevDay(cl); ctx.a100 = meanTR(cl, 100); ctx.sw2 = swings(cl, 2);
     var hz = [];
-    if (p.tf !== '1h' && p.h1 && p.h1.length > 40) { var h1c = p.h1.slice(0, -1); hz = hz.concat(htfZones(h1c, atr(h1c, 14), 120)); }
+    if (p.tf !== '1h' && !big && p.h1 && p.h1.length > 40) { var h1c = p.h1.slice(0, -1); hz = hz.concat(htfZones(h1c, atr(h1c, 14), 120)); }
     if (p.h4 && p.h4.length > 30) { var h4c = p.h4.slice(0, -1); hz = hz.concat(htfZones(h4c, atr(h4c, 14), 60)); }
     ctx.hz = hz;
     if (ctx.f.reg) {
       var sh = null;
-      if (p.tf !== '1h' && p.h1 && p.h1.length > 40) sh = regimeShift(p.h1.slice(0, -1));
+      if (p.tf !== '1h' && !big && p.h1 && p.h1.length > 40) sh = regimeShift(p.h1.slice(0, -1));
       else if (p.tf === '1h') sh = regimeShift(cl);
       if (sh && !(htf.dir !== 'flat' && sh.dir === htf.dir)) ctx.shift = sh;
       out.shift = ctx.shift ? { dir: ctx.shift.dir, age: ctx.shift.age } : null;
@@ -1195,7 +1196,7 @@ var E = (typeof Engine !== 'undefined') ? Engine : require('./engine.js');
 var HAS_DOM = typeof document !== 'undefined';
 
 var DEF = {
-  cfg: { v: 5, f: { htf: 1, vol: 1, daily: 1, sess: 1, vola: 1, mss: 1, ce: 1, shock: 1, ct: 0, rng: 1, reg: 1, mkt: 0 }, tp2: false, balance0: 350, riskPct: 0.5, maxOpenRiskPct: 1, dailyLoss: 5, dailyTarget: 6.5, leverage: 5, fee: 0.06, minScore: 70, tf: '15m', auto: false, scanOnOpen: true, watch: ['BTC', 'ZEC', 'ADA', 'DOGE', 'AVAX', 'FIL', 'DOT', 'XLM', 'XRP', 'SOL', 'ICP', 'BNB', 'HYPE', 'LINK'] },
+  cfg: { v: 5, f: { htf: 1, vol: 1, daily: 1, sess: 1, vola: 1, mss: 1, ce: 1, shock: 1, ct: 0, rng: 1, reg: 1, mkt: 0 }, tp2: false, balance0: 350, riskPct: 0.5, maxOpenRiskPct: 1, dailyLoss: 5, dailyTarget: 6.5, leverage: 5, fee: 0.06, minScore: 70, tf: '15m', auto: false, scanOnOpen: true, tg: { on: false, token: '', chat: '', mode: 'range', api: 'https://api.telegram.org' }, watch: ['BTC', 'ZEC', 'ADA', 'DOGE', 'AVAX', 'FIL', 'DOT', 'XLM', 'XRP', 'SOL', 'ICP', 'BNB', 'HYPE', 'LINK'] },
   trades: [], pos: [], manual: [], news: null
 };
 var st = load();
@@ -1211,6 +1212,7 @@ function load() {
     if (v0 < 2) o.cfg.watch = DEF.cfg.watch.slice();
     if (v0 < 3) o.cfg.riskPct = 0.5;
     delete o.cfg.source; if (!o.cfg.f || typeof o.cfg.f !== 'object') o.cfg.f = JSON.parse(JSON.stringify(DEF.cfg.f)); for (var fk in DEF.cfg.f) if (o.cfg.f[fk] === undefined) o.cfg.f[fk] = DEF.cfg.f[fk]; o.cfg.v = 5;
+    if (!o.cfg.tg || typeof o.cfg.tg !== 'object') o.cfg.tg = JSON.parse(JSON.stringify(DEF.cfg.tg)); for (var tk in DEF.cfg.tg) if (o.cfg.tg[tk] === undefined) o.cfg.tg[tk] = DEF.cfg.tg[tk];
     if (r.bt) o.bt = r.bt;
     if (r.abl) o.abl = r.abl;
     if (r.mk && Array.isArray(r.mk.hist)) o.mk = { hist: r.mk.hist.slice(-120) };
@@ -1244,7 +1246,7 @@ function qtyFmt(q) { return q >= 100 ? q.toFixed(0) : q >= 1 ? q.toFixed(2) : q.
 function baseOf(s) { var b = String(s).toUpperCase().replace(/[^A-Z0-9]/g, ''); b = b.replace(/USDT$/, ''); return b; }
 
 /* ---------- market data ---------- */
-var BN_T = { '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1h', '4h': '4h' };
+var BN_T = { '5m': '5m', '15m': '15m', '30m': '30m', '1h': '1h', '4h': '4h', '1d': '1d', '1w': '1w' };
 var cache = {};
 function getJSON(url, ms) {
   return new Promise(function (resolve, reject) {
@@ -1269,10 +1271,10 @@ function binanceCandles(b, tf) {
 }
 function candles(b, tf) {
   var key = b + tf, hit = cache[key];
-  var ttl = tf === '4h' ? 900000 : tf === '1h' ? 300000 : 45000;
+  var ttl = (tf === '1d' || tf === '1w') ? 3600000 : tf === '4h' ? 900000 : tf === '1h' ? 300000 : 45000;
   if (hit && Date.now() - hit.at < ttl) return Promise.resolve(hit.v);
   return binanceCandles(b, tf).then(function (c) {
-    if (c.length < 80) throw new Error('داده کم');
+    if (c.length < (tf === '1w' ? 50 : 80)) throw new Error('داده کم (کندل کافی نیست)');
     var v = { c: c, src: 'binance' }; cache[key] = { at: Date.now(), v: v }; return v;
   });
 }
@@ -1326,7 +1328,9 @@ function analyzeSym(b, tfo) {
   var tf = tfo || st.cfg.tf;
   return Promise.all([candles(b, tf), perpMap().then(function (m) { return m; }, function () { return null; })]).then(function (x) {
     var L = x[0], perp = x[1] ? (x[1][b + 'USDT'] || null) : null;
-    var need = [tf === '1h' ? Promise.resolve({ c: [] }) : candles(b, '1h'), candles(b, '4h'), b === 'BTC' ? Promise.resolve(null) : btcBias()];
+    var big = tf === '1d' || tf === '1w';
+    /* روزانه: روند از هفتگی؛ هفتگی: روند از خودش. ۱ساعته برای این دو بی‌معنیه */
+    var need = [(tf === '1h' || big) ? Promise.resolve({ c: [] }) : candles(b, '1h'), tf === '1d' ? candles(b, '1w').catch(function () { return { c: [] }; }) : tf === '1w' ? Promise.resolve(L) : candles(b, '4h'), b === 'BTC' ? Promise.resolve(null) : btcBias()];
     return Promise.all(need).then(function (r) {
       var a = E.analyze({ sym: b, tf: tf, ltf: L.c, h1: r[0].c, h4: r[1].c, cfg: st.cfg, balance: balance(), events: newsList(), now: Date.now(), btc: r[2], mkt: mktForScan() });
       a.src = 'binance'; a.ts = Date.now(); a.lb = perp; a.scaled = false; a.btc = r[2];
@@ -1346,6 +1350,86 @@ function friendlyErr(e) {
   if (/fetch|network|load failed|offline|blocked/i.test(m)) return 'وصل نشد';
   return m;
 }
+/* ---------- Telegram notifications (v4.8) ---------- */
+var TG_SENT_KEY = 'radarTgSent';
+function tgSent() { try { return JSON.parse(localStorage.getItem(TG_SENT_KEY)) || {}; } catch (e) { return {}; } }
+function tgSaveSent(m) { var cut = Date.now() - 2 * 864e5, o = {}; for (var k in m) if (m[k] > cut) o[k] = m[k]; try { localStorage.setItem(TG_SENT_KEY, JSON.stringify(o)); } catch (e) {} }
+function tgReady() { var g = st.cfg.tg || {}; return !!(g.on && g.token && g.chat); }
+function tgSend(text) {
+  var g = st.cfg.tg || {}, api = String(g.api || 'https://api.telegram.org').replace(/\/+$/, '');
+  var body = new URLSearchParams(); body.set('chat_id', g.chat); body.set('text', text); body.set('disable_web_page_preview', 'true');
+  return new Promise(function (resolve, reject) {
+    var to = setTimeout(function () { reject(new Error('timeout')); }, 12000);
+    fetch(api + '/bot' + g.token + '/sendMessage', { method: 'POST', body: body }).then(function (r) { return r.json().catch(function () { return { ok: false, description: 'HTTP ' + r.status }; }); })
+      .then(function (j) { clearTimeout(to); if (j && j.ok) resolve(j); else reject(new Error((j && j.description) || 'ارسال نشد')); }, function (e) { clearTimeout(to); reject(e); });
+  });
+}
+function tgMsg(b, a, sec) {
+  var long = sec.side === 'long', tf = a.tf || st.cfg.tf;
+  var L = ['📡 رادار ترید — ' + (sec.key === 'range' ? 'شکست معتبر' : sec.title),
+    (long ? '🟢 لانگ' : '🔴 شورت') + '  ' + b + 'USDT پرپچوال | تایم ' + tf + ' | امتیاز ' + sec.score,
+    'ستاپ: ' + (sec.setup || sec.title), ''];
+  if (a.range && a.range.state === 'break' && sec.key === 'range') L.push('رنج شکسته‌شده: ' + E.fmt(a.range.lo) + ' تا ' + E.fmt(a.range.hi));
+  L.push((sec.limit ? 'ورود (لیمیت): ' : 'ورود: ') + E.fmt(sec.entry));
+  L.push('حد ضرر: ' + E.fmt(sec.stop) + '  (' + (Math.abs(sec.entry - sec.stop) / sec.entry * 100).toFixed(2) + '٪)');
+  (sec.tps || [{ p: sec.tp, r: sec.rr, pct: 100 }]).forEach(function (t, i) { L.push('TP' + (i + 1) + ': ' + E.fmt(t.p) + '  (R ' + (+t.r).toFixed(1) + (t.pct ? ' · ' + t.pct + '٪' : '') + ')'); });
+  if (sec.reasons && sec.reasons.length) L.push('', '✅ ' + sec.reasons.slice(0, 4).join('\n✅ '));
+  if (sec.warns && sec.warns.length) L.push('', '⚠️ ' + sec.warns.slice(0, 3).join('\n⚠️ '));
+  if (a.liveP) L.push('', 'قیمت لحظه‌ای: ' + E.fmt(a.liveP));
+  L.push('ساعت ' + hhmm(Date.now()) + ' تهران — قبل از ورود روی چارت ال‌بنک چک کن.');
+  return L.join('\n');
+}
+function tgNotify(b, a) {
+  if (!tgReady() || !a || !a.secs) return;
+  var mode = st.cfg.tg.mode, sent = tgSent(), tf = a.tf || st.cfg.tf, jobs = [];
+  a.secs.forEach(function (sec) {
+    if (sec.verdict === 'none' || sec.entry == null) return;
+    if (mode === 'range' && sec.key !== 'range') return;
+    var k = b + '|' + tf + '|' + sec.key + '|' + sec.side + '|' + E.fmt(sec.entry);
+    if (sent[k]) return;
+    sent[k] = Date.now();
+    jobs.push(tgSend(tgMsg(b, a, sec)).then(function () { S.tgLast = b + ' ' + (sec.side === 'long' ? 'لانگ' : 'شورت') + ' — ' + hhmm(Date.now()); }, function (e) { delete sent[k]; S.tgErr = 'پیام تلگرام ' + b + ' نرفت: ' + friendlyErr(e); }));
+  });
+  tgSaveSent(sent);
+  if (jobs.length) Promise.all(jobs).then(function () { tgSaveSent(sent); render(); });
+}
+function tgTest() {
+  var g = st.cfg.tg || {};
+  if (!g.token || !g.chat) { S.tgMsg = 'اول توکن ربات و chat id رو وارد کن.'; render(); return; }
+  S.tgMsg = 'در حال ارسال...'; S.tgErr = ''; render();
+  tgSend('✅ رادار ترید به تلگرام وصل شد.\nاز این به بعد ' + (g.mode === 'range' ? 'سیگنال‌های شکست معتبر (شکست رنج + ریتست)' : 'همه‌ی سیگنال‌های معتبر') + ' اینجا میاد.')
+    .then(function () { S.tgMsg = 'پیام تست رفت ✓ تلگرامت رو چک کن.'; }, function (e) { S.tgMsg = 'نرفت: ' + friendlyErr(e) + '. توکن و chat id رو چک کن؛ تلگرام از ایران بدون VPN باز نمی‌شه.'; }).then(render);
+}
+function tgFindChat() {
+  var g = st.cfg.tg || {}, api = String(g.api || 'https://api.telegram.org').replace(/\/+$/, '');
+  if (!g.token) { S.tgMsg = 'اول توکن ربات رو وارد کن.'; render(); return; }
+  S.tgMsg = 'دنبال chat id می‌گردم...'; render();
+  getJSON(api + '/bot' + g.token + '/getUpdates', 10000).then(function (j) {
+    var u = (j && j.result) || [], id = null;
+    for (var i = u.length - 1; i >= 0 && id == null; i--) { var m = u[i].message || u[i].channel_post || u[i].edited_message; if (m && m.chat) id = m.chat.id; }
+    if (id == null) { S.tgMsg = 'پیامی پیدا نشد. اول توی تلگرام به رباتت یه پیام بده (مثلاً سلام)، بعد دوباره بزن.'; return; }
+    st.cfg.tg.chat = String(id); save(); S.tgMsg = 'chat id پیدا شد: ' + id + ' ✓ حالا «پیام تست» رو بزن.';
+  }, function (e) { S.tgMsg = 'وصل نشد: ' + friendlyErr(e) + '. توکن رو چک کن و VPN رو روشن کن.'; }).then(render);
+}
+function tgCard() {
+  var g = st.cfg.tg || {};
+  return '<div class="card stack"><h2>پیام سیگنال در تلگرام</h2>' +
+    '<div class="sub">وقتی اسکن سیگنال پیدا کنه، با ورود، حد ضرر، تارگت‌ها و دلیل‌هاش بهت پیام می‌ده. هر سیگنال فقط یه بار فرستاده می‌شه. تلگرام از ایران VPN می‌خواد (مثل Binance).</div>' +
+    '<div class="sub"><b>راه‌اندازی:</b> ۱) توی تلگرام به <b class="ltr">@BotFather</b> بگو <span class="ltr">/newbot</span> و توکن رو کپی کن. ۲) به ربات خودت یه پیام بده. ۳) توکن رو اینجا بذار و «پیدا کردن chat id» رو بزن. ۴) «پیام تست».</div>' +
+    '<label class="switch"><input type="checkbox" data-set="tg_on"' + (g.on ? ' checked' : '') + '><span>ارسال پیام سیگنال به تلگرام روشن باشه</span></label>' +
+    '<label for="s_tgtoken" class="sub">توکن ربات</label><input type="text" id="s_tgtoken" class="ltr" autocomplete="off" data-set="tg_token" placeholder="123456789:AA..." value="' + esc(g.token || '') + '">' +
+    '<label for="s_tgchat" class="sub">chat id</label><input type="text" id="s_tgchat" class="ltr" data-set="tg_chat" placeholder="مثلاً 123456789" value="' + esc(g.chat || '') + '">' +
+    '<div class="sub">کدوم سیگنال‌ها پیام بشن؟</div>' +
+    '<label class="switch"><input type="radio" name="tgmode" data-set="tg_mode" value="range"' + (g.mode !== 'all' ? ' checked' : '') + '><span>فقط شکست معتبر (شکست رنج با کندل قوی + ریتست + تأیید)</span></label>' +
+    '<label class="switch"><input type="radio" name="tgmode" data-set="tg_mode" value="all"' + (g.mode === 'all' ? ' checked' : '') + '><span>همه‌ی سیگنال‌های معتبر (FVG، شکار نقدینگی، شکست رنج)</span></label>' +
+    '<details><summary class="sub">پیشرفته: آدرس API (برای پراکسی)</summary><input type="text" class="ltr" data-set="tg_api" value="' + esc(g.api || 'https://api.telegram.org') + '"></details>' +
+    '<div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn" data-act="tgchat">پیدا کردن chat id</button><button class="btn" data-act="tgtest">پیام تست</button></div>' +
+    (S.tgMsg ? '<div class="sub">' + esc(S.tgMsg) + '</div>' : '') +
+    (S.tgLast ? '<div class="sub pos">آخرین پیام: ' + esc(S.tgLast) + '</div>' : '') +
+    (S.tgErr ? '<div class="sub neg">' + esc(S.tgErr) + '</div>' : '') +
+    (g.on && !st.cfg.auto ? '<div class="banner warn" style="margin:0">«اسکن خودکار هر ۱۵ دقیقه» خاموشه؛ پیام فقط وقتی میاد که خودت اسکن کنی.</div>' : '') +
+    '<div class="sub">نکته: آیفون اپ رو وقتی بسته‌ست یا صفحه قفله متوقف می‌کنه؛ پیام فقط وقتی میاد که رادار باز باشه.</div></div>';
+}
 function runList(list, label) {
     if (S.busy) return Promise.resolve();
   S.busy = label; S.err = ''; render();
@@ -1356,7 +1440,7 @@ function runList(list, label) {
     return analyzeSym(b).then(function (a) {
       var old = S.results[b];
       if (a.verdict !== 'none' && (!old || signalKey(old) !== signalKey(a))) S.fresh[b] = true; else if (a.verdict === 'none') delete S.fresh[b];
-      S.results[b] = a; render();
+      S.results[b] = a; try { tgNotify(b, a); } catch (e) {} render();
     }, function (e) { errs.push({ b: b, m: friendlyErr(e), raw: (e && e.message) ? String(e.message) : '' }); }).then(worker);
   }
   return Promise.all([worker(), worker(), worker()]).then(function () {
@@ -1396,7 +1480,7 @@ var ICON = {
 };
 function header() {
   var c = st.cfg, p = todayPnl();
-  return '<div class="head"><div class="wrap"><div class="brand"><h1>رادار ترید</h1><small>فیلتر ستاپ، نه سیگنال تضمینی · نسخه ۴.۷</small></div>' +
+  return '<div class="head"><div class="wrap"><div class="brand"><h1>رادار ترید</h1><small>فیلتر ستاپ، نه سیگنال تضمینی · نسخه ۴.۹</small></div>' +
     '<div class="acct"><div class="bal">' + N(balance()) + ' <span style="font-size:13px;font-weight:400">دلار</span><small>موجودی ژورنال (شروع ' + N(c.balance0, 0) + ')</small></div>' +
     '<div class="todayv ' + (p >= 0 ? 'pos' : 'neg') + '">' + '<span class="n">' + sgn(p) + '</span><small>سود/ضرر ثبت‌شده‌ی امروز</small></div></div></div></div>';
 }
@@ -1916,6 +2000,7 @@ function histCandles(b, tf, count) {
 function btNoFilters() { var c = JSON.parse(JSON.stringify(st.cfg)); c.f = null; return c; }
 function runBT() {
   var B = S.bt; if (B.run) return;
+  if (st.cfg.tf === '1d' || st.cfg.tf === '1w') { B.err = 'بک‌تست فقط برای تایم‌فریم ۴ساعته و پایین‌تره؛ تایم‌فریم رو عوض کن.'; return render(); }
   var coins = Object.keys(B.coins).filter(function (k) { return B.coins[k]; });
   if (!coins.length) { B.err = 'حداقل یه ارز انتخاب کن.'; return render(); }
   var tf = st.cfg.tf, per = 86400 / E.TF_SEC[tf], days = B.days;
@@ -1970,6 +2055,7 @@ function ablList() {
 }
 function runAbl() {
   var B = S.bt; if (B.run) return;
+  if (st.cfg.tf === '1d' || st.cfg.tf === '1w') { B.err = 'بک‌تست فقط برای تایم‌فریم ۴ساعته و پایین‌تره؛ تایم‌فریم رو عوض کن.'; return render(); }
   var coins = Object.keys(B.coins).filter(function (k) { return B.coins[k]; });
   if (!coins.length) { B.err = 'حداقل یه ارز انتخاب کن.'; return render(); }
   var tf = st.cfg.tf, per = 86400 / E.TF_SEC[tf], days = B.days, vars = ablList(), tr = vars.map(function () { return []; }), k = 0, t0 = Infinity, t1 = 0;
@@ -2097,7 +2183,7 @@ function tabCheck() {
 function tabSignals() {
   var c = st.cfg, locked = isLocked(), h = banners();
   h += '<div class="card stack"><div class="row"><input type="text" id="sym" class="ltr" placeholder="نماد، مثلا SOL" value="' + esc(S.sym) + '" autocapitalize="characters" autocomplete="off" enterkeyhint="go"><button class="btn main" data-act="analyze"' + (locked || S.busy ? ' disabled' : '') + '>تحلیل</button></div>' +
-    '<div class="seg" role="group" aria-label="تایم‌فریم">' + ['5m', '15m', '30m', '1h'].map(function (t) { return '<button data-act="tf" data-v="' + t + '" class="' + (c.tf === t ? 'on' : '') + '">' + t + '</button>'; }).join('') + '</div>' +
+    '<div class="seg" role="group" aria-label="تایم‌فریم">' + ['5m', '15m', '30m', '1h', '4h', '1d', '1w'].map(function (t) { return '<button data-act="tf" data-v="' + t + '" class="' + (c.tf === t ? 'on' : '') + '">' + t + '</button>'; }).join('') + '</div>' +
     '<button class="btn" data-act="scan"' + (locked || S.busy ? ' disabled' : '') + '>اسکن همه (' + c.watch.length + ' ارز پرپچوال)</button>' + (c.tf === '5m' ? '<div class="sub">تایم ۵ دقیقه نویز و سهم کارمزد بیشتری داره؛ ستاپ‌ها کمتر و سخت‌گیرانه‌تر تأیید می‌شن.</div>' : '') +
     '<div class="sub">' + (S.busy ? '<span class="spin"></span>در حال تحلیل ' + esc(S.busy) + '…' : (S.lastScan ? 'آخرین اسکن ' + hhmm(S.lastScan) : 'هنوز اسکنی انجام نشده.')) + (c.auto ? ' · اسکن خودکار هر ۱۵ دقیقه روشنه' : '') + '</div>' +
     (S.err ? '<div class="banner warn" style="margin:0">' + esc(S.err) + '</div>' : '') + '</div>';
@@ -2257,6 +2343,7 @@ function tabSettings() {
     '<label for="s_watch" class="sub">واچ‌لیست (با ویرگول جدا کن)</label><input type="text" id="s_watch" class="ltr" data-set="watch" value="' + esc(c.watch.join(', ')) + '">' +
     '<label class="switch"><input type="checkbox" id="s_scanOnOpen" data-set="scanOnOpen"' + (c.scanOnOpen ? ' checked' : '') + '><span>با باز کردن اپ، واچ‌لیست خودکار اسکن بشه</span></label>' +
     '<label class="switch"><input type="checkbox" id="s_auto" data-set="auto"' + (c.auto ? ' checked' : '') + '><span>اسکن خودکار هر ۱۵ دقیقه (وقتی اپ بازه)</span></label></div>';
+  h += tgCard();
   h += flagsCard();
   h += '<div class="card stack"><h2>تست اتصال</h2><div class="sub">ببین از نت فعلی‌ت به کدوم منبع‌ها می‌رسه.</div><button class="btn" data-act="diag"' + (S.diagBusy ? ' disabled' : '') + '>اجرای تست</button>' + (S.diagNote ? '<div class="sub">' + esc(S.diagNote) + '</div>' : '') + '' + (S.diag || []).map(function (d) { return '<div class="row" style="justify-content:space-between"><span>' + esc(d.n) + '</span><b class="' + (d.st === 'ok' ? 'pos' : d.st === 'bad' ? 'neg' : '') + '">' + (d.st === 'ok' ? '✓ ' + d.ms + 'ms' + (d.via ? ' (از مسیر واسط ' + d.via + ')' : '') : d.st === 'bad' ? '✗ ' + esc(d.e) : '…') + '</b></div>'; }).join('') + '</div>';
   h += '<div class="card stack"><h2>پشتیبان‌گیری</h2><div class="sub">اطلاعات فقط روی همین گوشی ذخیره می‌شه. پاک کردن داده مرورگر = از دست رفتن ژورنال. گاهی پشتیبان بگیر.</div>' +
@@ -2321,6 +2408,7 @@ function applySet(key, raw) {
   var c = st.cfg;
   if (key === 'watch') { var w = String(raw).split(/[,،\s]+/).map(baseOf).filter(Boolean); if (w.length) c.watch = w.filter(function (x, i) { return w.indexOf(x) === i; }).slice(0, 24); }
   else if (key === 'auto' || key === 'scanOnOpen' || key === 'tp2') c[key] = !!raw;
+  else if (key.indexOf('tg_') === 0) { c.tg = c.tg || {}; var tk2 = key.slice(3); if (tk2 === 'on') c.tg.on = !!raw; else c.tg[tk2] = String(raw).trim(); if (c.tg.on && !c.auto) c.auto = true; }
   else if (key === 'f_mssStrict') { c.f = c.f || {}; c.f.mss = raw ? 2 : 1; }
   else if (key.indexOf('f_') === 0) { c.f = c.f || {}; c.f[key.slice(2)] = raw ? (key === 'f_mss' ? 1 : 1) : 0; }
   else if (key === 'balNow') { var x = num(raw); if (isFinite(x) && x >= 0) c.balance0 = x - sumPnl(st.trades); }
@@ -2345,6 +2433,8 @@ document.addEventListener('click', function (e) {
   }
   else if (act === 'del') { var id = b.getAttribute('data-id'); if (S.confirmDel === id) { st.trades = st.trades.filter(function (t) { return t.id !== id; }); S.confirmDel = ''; save(); } else S.confirmDel = id; render(); }
   else if (act === 'diag') { diagnose(); }
+  else if (act === 'tgtest') { tgTest(); }
+  else if (act === 'tgchat') { tgFindChat(); }
   else if (act === 'chkform') { runCheckForm(); }
   else if (act === 'btcoin') { var cc = b.getAttribute('data-c'); S.bt.coins[cc] = !S.bt.coins[cc]; render(); }
   else if (act === 'btdays') { S.bt.days = +b.getAttribute('data-d'); render(); }

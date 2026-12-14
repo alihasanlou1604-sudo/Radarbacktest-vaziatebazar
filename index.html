@@ -1111,7 +1111,7 @@ function fmt(p) {
 function btInit(d, tf, cfg, o) {
   o = o || {};
   var step = (TF_SEC[tf] || 900) * 1000;
-  return { d: d, tf: tf, cfg: cfg, step: step, i: 120, p1: 0, p4: 0, open: null, pend: null, trades: [], signals: 0, cancels: 0, used: {}, cool: 0,
+  return { d: d, tf: tf, cfg: cfg, step: step, h4ms: tf === '1d' ? 604800000 : 14400000, strat: o.strat || null, i: 120, p1: 0, p4: 0, open: null, pend: null, trades: [], signals: 0, cancels: 0, used: {}, cool: 0,
     slip: o.slip != null ? o.slip : 0.0002, fee: (cfg.fee || 0) / 100, sym: o.sym || 'X', done: false, total: d.ltf.length - 1 };
 }
 function btPart(S, T, px, frac, slipSide) {
@@ -1155,13 +1155,20 @@ function btAdvance(S, maxN) {
     // closed HTF candles up to this close
     var closeT = c.t + S.step;
     while (S.p1 < d.h1.length && d.h1[S.p1].t + 3600000 <= closeT) S.p1++;
-    while (S.p4 < d.h4.length && d.h4[S.p4].t + 14400000 <= closeT) S.p4++;
-    if (S.p4 < 40 || (S.tf !== '1h' && S.p1 < 60)) continue;
+    while (S.p4 < d.h4.length && d.h4[S.p4].t + S.h4ms <= closeT) S.p4++;
+    var bigTf = S.tf === '1d';
+    if (!bigTf && (S.p4 < 40 || (S.tf !== '1h' && S.p1 < 60))) continue;
     var w = d.ltf.slice(Math.max(0, i - 329), i + 1); w.push({ t: closeT, o: c.c, h: c.c, l: c.c, c: c.c, v: 0 });
     var h1 = d.h1.slice(Math.max(0, S.p1 - 200), S.p1), h4 = d.h4.slice(Math.max(0, S.p4 - 120), S.p4);
     if (h1.length) h1.push({ t: 0, o: 0, h: 0, l: 0, c: h1[h1.length - 1].c, v: 0 });
-    h4.push({ t: 0, o: 0, h: 0, l: 0, c: h4[h4.length - 1].c, v: 0 });
+    if (h4.length) h4.push({ t: 0, o: 0, h: 0, l: 0, c: h4[h4.length - 1].c, v: 0 });
     var a = analyze({ sym: S.sym, tf: S.tf, ltf: w, h1: h1, h4: h4, cfg: S.cfg, balance: 350, events: [], now: closeT + 1000, btc: null });
+    if (S.strat) {
+      /* اجرای جداگانه‌ی یک استراتژی: فقط سیگنال همان بخش (fvg یا sweep) */
+      var sc = null; (a.secs || []).forEach(function (x) { if (x.key === S.strat && x.verdict !== 'none' && x.tps) sc = x; });
+      if (!sc) continue;
+      a = { verdict: sc.verdict, side: sc.side, entry: sc.entry, stop: sc.stop, tps: sc.tps, limit: sc.limit, zone: sc.zone, sweepLevel: sc.sweepLevel, score: sc.score };
+    }
     if (a.verdict === 'none' || !a.tps) continue;
     var key = a.side + '|' + (a.zone ? a.zone.lo + '|' + a.zone.hi : 'sw' + a.sweepLevel);
     if (S.used[key]) continue;
@@ -1200,7 +1207,7 @@ var DEF = {
   trades: [], pos: [], manual: [], news: null
 };
 var st = load();
-var S = { bt: { coins: { BTC: 1, SOL: 1, XRP: 1, DOGE: 1 }, days: 30, run: false, cancel: false, prog: '', err: '', res: null }, chkF: null, chkText: '', chk: null, chkErr: '', chkBusy: false, tab: 'signals', results: {}, busy: '', err: '', sym: '', open: '', pol: 'win', side: 'long', prefill: '', confirmDel: '', newsErr: '', note: '', lastScan: 0, fresh: {}, backupMsg: '', an: {}, anBusy: {}, posMsg: '', confirmPos: '', mk: { at: 0, res: null, busy: false, err: '', open: {} } };
+var S = { bt: { coins: { BTC: 1, SOL: 1, XRP: 1, DOGE: 1 }, days: 90, run: false, cancel: false, prog: '', err: '', res: null }, chkF: null, chkText: '', chk: null, chkErr: '', chkBusy: false, tab: 'signals', results: {}, busy: '', err: '', sym: '', open: '', pol: 'win', side: 'long', prefill: '', confirmDel: '', newsErr: '', note: '', lastScan: 0, fresh: {}, backupMsg: '', an: {}, anBusy: {}, posMsg: '', confirmPos: '', mk: { at: 0, res: null, busy: false, err: '', open: {} } };
 
 function load() {
   var r = null;
@@ -1980,7 +1987,7 @@ function enterFromCheck(pending) {
   openPos().push(p); save(); return p;
 }
 /* ---------- backtest UI ---------- */
-function histCandles(b, tf, count) {
+function histCandles(b, tf, count, minN) {
   var out = [], endT = null, stepMs = E.TF_SEC[tf] * 1000;
   function page() {
     var lim = Math.min(1000, count - out.length);
@@ -1993,33 +2000,52 @@ function histCandles(b, tf, count) {
   }
   return page().then(function () {
     out = clean(out); while (out.length && out[out.length - 1].t + stepMs > Date.now()) out.pop();
-    if (out.length < 200) throw new Error('داده کم');
+    if (out.length < (minN || 200)) throw new Error('داده کم');
     return out;
   });
+}
+function btData(sym, tf, days) {
+  var per = 86400 / E.TF_SEC[tf], big = tf === '1d';
+  var pL = histCandles(sym, tf, Math.round(days * per) + 140);
+  var p1 = (tf === '1h' || big) ? Promise.resolve([]) : histCandles(sym, '1h', days * 24 + 260);
+  /* روزانه: روند از کندل‌های هفتگی (مثل خود اپ)؛ بقیه: ۴ساعته */
+  var p4 = big ? histCandles(sym, '1w', Math.ceil((days + 140) / 7) + 70, 8).catch(function () { return []; }) : histCandles(sym, '4h', days * 6 + 150);
+  return Promise.all([pL, p1, p4]).then(function (r) { return { ltf: r[0], h1: tf === '1h' ? r[0] : r[1], h4: r[2] }; });
 }
 function btNoFilters() { var c = JSON.parse(JSON.stringify(st.cfg)); c.f = null; return c; }
 function runBT() {
   var B = S.bt; if (B.run) return;
-  if (st.cfg.tf === '1d' || st.cfg.tf === '1w') { B.err = 'بک‌تست فقط برای تایم‌فریم ۴ساعته و پایین‌تره؛ تایم‌فریم رو عوض کن.'; return render(); }
+  if (st.cfg.tf === '1w') { B.err = 'بک‌تست برای تایم‌فریم هفتگی نیست؛ یکی از ۵m تا 1d رو انتخاب کن.'; return render(); }
   var coins = Object.keys(B.coins).filter(function (k) { return B.coins[k]; });
   if (!coins.length) { B.err = 'حداقل یه ارز انتخاب کن.'; return render(); }
-  var tf = st.cfg.tf, per = 86400 / E.TF_SEC[tf], days = B.days;
+  var tf = st.cfg.tf, days = B.days;
   B.run = true; B.cancel = false; B.err = ''; B.res = null; B.prog = 'شروع…'; render();
-  var trA = [], trB = [], perCoin = {}, sigA = 0, sigB = 0, k = 0, cfgA = btNoFilters(), cfgB = JSON.parse(JSON.stringify(st.cfg));
+  var cfgA = btNoFilters(), cfgB = JSON.parse(JSON.stringify(st.cfg));
+  /* چهار اجرا برای هر ارز: پایه، فعلی (همه‌ی استراتژی‌ها)، فقط FVG، فقط شکار نقدینگی */
+  var V = [
+    { id: 'A', cfg: cfgA, strat: null, lbl: 'نسخه‌ی پایه' },
+    { id: 'B', cfg: cfgB, strat: null, lbl: 'نسخه‌ی فعلی' },
+    { id: 'F', cfg: cfgB, strat: 'fvg', lbl: 'فقط FVG' },
+    { id: 'W', cfg: cfgB, strat: 'sweep', lbl: 'فقط شکار نقدینگی' }
+  ];
+  var tr = { A: [], B: [], F: [], W: [] }, sig = { A: 0, B: 0, F: 0, W: 0 }, perCoin = {}, perS = {}, k = 0, t0 = Infinity, t1 = 0;
   function finish(msg) {
     B.run = false;
     if (msg) { B.err = msg; B.prog = ''; return render(); }
-    var rA = E.btStats(trA), rB = E.btStats(trB);
-    B.res = { tf: tf, days: days, coins: coins, A: rA, B: rB, sigA: sigA, sigB: sigB, per: perCoin, at: Date.now(), f: JSON.parse(JSON.stringify(st.cfg.f || {})) };
+    var split = t0 + (t1 - t0) * 2 / 3;
+    function late(a) { var L = E.btStats(a.filter(function (t) { return t.t >= split; })); return { n: L.n, avgR: L.avgR }; }
+    var rF = E.btStats(tr.F), rW = E.btStats(tr.W);
+    rF.late = late(tr.F); rW.late = late(tr.W);
+    B.res = { tf: tf, days: days, coins: coins, A: E.btStats(tr.A), B: E.btStats(tr.B), F: rF, W: rW, sigA: sig.A, sigB: sig.B, sigF: sig.F, sigW: sig.W, per: perCoin, perS: perS, at: Date.now(), f: JSON.parse(JSON.stringify(st.cfg.f || {})) };
     st.bt = B.res; save(); B.prog = ''; render();
   }
-  function runVariant(d, cfg, sym) {
+  function runVariant(d, v, sym) {
     return new Promise(function (resolve) {
-      var S1 = E.btInit(d, tf, cfg, { sym: sym });
+      var S1 = E.btInit(d, tf, v.cfg, { sym: sym, strat: v.strat });
       (function chunk() {
         if (B.cancel) return resolve(null);
         var done = E.btAdvance(S1, 300);
-        B.prog = sym + ': ' + Math.round(S1.i / S1.total * 100) + '٪ · ' + (cfg.f ? 'نسخه‌ی فعلی' : 'نسخه‌ی پایه');
+        B.prog = sym + ': ' + Math.round(S1.i / S1.total * 100) + '٪ · ' + v.lbl;
         if (done) return resolve(S1);
         render(); setTimeout(chunk, 0);
       })();
@@ -2030,13 +2056,21 @@ function runBT() {
     if (k >= coins.length) return finish('');
     var sym = coins[k++];
     B.prog = sym + ': دریافت کندل‌ها…'; render();
-    Promise.all([histCandles(sym, tf, Math.round(days * per) + 140), tf === '1h' ? Promise.resolve([]) : histCandles(sym, '1h', days * 24 + 260), histCandles(sym, '4h', days * 6 + 150)]).then(function (r) {
-      var d = { ltf: r[0], h1: tf === '1h' ? r[0] : r[1], h4: r[2] };
-      return runVariant(d, cfgA, sym).then(function (a) { if (!a) return null; return runVariant(d, cfgB, sym).then(function (b) { return b && { a: a, b: b }; }); });
-    }).then(function (x) {
-      if (!x) return finish('متوقف شد.');
-      trA = trA.concat(x.a.trades); trB = trB.concat(x.b.trades); sigA += x.a.signals; sigB += x.b.signals;
-      var s2 = E.btStats(x.b.trades); perCoin[sym] = { n: s2.n, sumR: s2.sumR, win: s2.win };
+    btData(sym, tf, days).then(function (d) {
+      t0 = Math.min(t0, d.ltf[120] ? d.ltf[120].t : d.ltf[0].t); t1 = Math.max(t1, d.ltf[d.ltf.length - 1].t);
+      var res = {}, vi = 0;
+      function step() {
+        if (vi >= V.length) return res;
+        var v = V[vi++];
+        return runVariant(d, v, sym).then(function (S1) { if (!S1) return null; res[v.id] = S1; return step(); });
+      }
+      return step();
+    }).then(function (res) {
+      if (!res) return finish('متوقف شد.');
+      ['A', 'B', 'F', 'W'].forEach(function (id) { tr[id] = tr[id].concat(res[id].trades); sig[id] += res[id].signals; });
+      var s2 = E.btStats(res.B.trades); perCoin[sym] = { n: s2.n, sumR: s2.sumR, win: s2.win };
+      var sf = E.btStats(res.F.trades), sw = E.btStats(res.W.trades);
+      perS[sym] = { F: { n: sf.n, sumR: sf.sumR, win: sf.win }, W: { n: sw.n, sumR: sw.sumR, win: sw.win } };
       next();
     }, function (e) { finish('دریافت داده برای ' + sym + ' نشد: ' + friendlyErr(e) + ' (VPN رو چک کن).'); });
   }
@@ -2055,7 +2089,7 @@ function ablList() {
 }
 function runAbl() {
   var B = S.bt; if (B.run) return;
-  if (st.cfg.tf === '1d' || st.cfg.tf === '1w') { B.err = 'بک‌تست فقط برای تایم‌فریم ۴ساعته و پایین‌تره؛ تایم‌فریم رو عوض کن.'; return render(); }
+  if (st.cfg.tf === '1w') { B.err = 'بک‌تست برای تایم‌فریم هفتگی نیست؛ یکی از ۵m تا 1d رو انتخاب کن.'; return render(); }
   var coins = Object.keys(B.coins).filter(function (k) { return B.coins[k]; });
   if (!coins.length) { B.err = 'حداقل یه ارز انتخاب کن.'; return render(); }
   var tf = st.cfg.tf, per = 86400 / E.TF_SEC[tf], days = B.days, vars = ablList(), tr = vars.map(function () { return []; }), k = 0, t0 = Infinity, t1 = 0;
@@ -2088,8 +2122,7 @@ function runAbl() {
     if (k >= coins.length) return finish('');
     var sym = coins[k++];
     B.prog = sym + ': دریافت کندل‌ها…'; render();
-    Promise.all([histCandles(sym, tf, Math.round(days * per) + 140), tf === '1h' ? Promise.resolve([]) : histCandles(sym, '1h', days * 24 + 260), histCandles(sym, '4h', days * 6 + 150)]).then(function (r) {
-      var d = { ltf: r[0], h1: tf === '1h' ? r[0] : r[1], h4: r[2] };
+    btData(sym, tf, days).then(function (d) {
       t0 = Math.min(t0, d.ltf[120] ? d.ltf[120].t : d.ltf[0].t); t1 = Math.max(t1, d.ltf[d.ltf.length - 1].t);
       var vi = 0;
       function step() {
@@ -2122,9 +2155,9 @@ function ablCard() {
 }
 function btRow(n, a, b) { return '<tr><td>' + n + '</td><td class="n">' + a + '</td><td class="n">' + b + '</td></tr>'; }
 function btCard() {
-  var B = S.bt, h = '<div class="card stack"><h2>بک‌تست استراتژی (روی کندل‌های گذشته‌ی Binance)</h2><div class="sub">استراتژی رو روی چند هفته‌ی گذشته اجرا می‌کنه و نتیجه‌ی «نسخه‌ی پایه» رو با «نسخه‌ی فعلی (با فیلترهای تنظیمات)» مقایسه می‌کنه. برحسب R (۱R = فاصله‌ی ورود تا حد ضرر)، با کارمزد و کمی اسلیپیج، و مدیریت معامله مثل خود اپ (۴۰/۳۵/۲۵ و ریسک‌فری بعد TP1).</div>';
+  var B = S.bt, h = '<div class="card stack"><h2>بک‌تست استراتژی (روی کندل‌های گذشته‌ی Binance)</h2><div class="sub">استراتژی رو روی چند ماه گذشته اجرا می‌کنه، نتیجه‌ی «نسخه‌ی پایه» رو با «نسخه‌ی فعلی (با فیلترهای تنظیمات)» مقایسه می‌کنه و جداگانه هم استراتژی «بازگشت به FVG» و «جمع‌کردن نقدینگی (شکار)» رو تست می‌گیره. تایم‌فریم ۵ و ۱۵ دقیقه با ۱۲۰ تا ۱۵۰ روز چند دقیقه طول می‌کشه. برحسب R (۱R = فاصله‌ی ورود تا حد ضرر)، با کارمزد و کمی اسلیپیج، و مدیریت معامله مثل خود اپ (۴۰/۳۵/۲۵ و ریسک‌فری بعد TP1).</div>';
   h += '<div class="row" style="flex-wrap:wrap;gap:6px">' + st.cfg.watch.map(function (c) { return '<button class="btn small' + (B.coins[c] ? ' main' : '') + '" data-act="btcoin" data-c="' + esc(c) + '">' + esc(c) + '</button>'; }).join('') + '</div>';
-  h += '<div class="seg">' + [14, 30, 60].map(function (d) { return '<button class="' + (B.days === d ? 'on' : '') + '" data-act="btdays" data-d="' + d + '">' + d + ' روز</button>'; }).join('') + '</div>';
+  h += '<div class="seg">' + [90, 120, 150].map(function (d) { return '<button class="' + (B.days === d ? 'on' : '') + '" data-act="btdays" data-d="' + d + '">' + d + ' روز</button>'; }).join('') + '</div>';
   h += B.run ? '<div class="banner warn"><span class="spin"></span>' + esc(B.prog) + '</div><button class="btn" data-act="btstop">توقف</button>' : '<button class="btn main" data-act="btrun">اجرای بک‌تست (' + st.cfg.tf + ')</button><button class="btn" data-act="btabl">مقایسه‌ی خودکار همه‌ی ترکیب‌های فیلتر (کندتر؛ چند دقیقه)</button>';
   if (B.err) h += '<div class="banner warn">' + esc(B.err) + '</div>';
   var R = B.res || (B.run ? null : st.bt);
@@ -2136,6 +2169,32 @@ function btCard() {
       btRow('ضریب سود (PF)', N(A.pf, 2), N(C.pf, 2)) + btRow('بیشترین افت (R)', N(A.dd, 1), N(C.dd, 1)) + btRow('استاپ در ۳ کندل اول', A.fastStops, C.fastStops) + '</table>';
     var per = Object.keys(R.per || {}).map(function (k) { return k + ' ' + sgn(R.per[k].sumR) + 'R (' + R.per[k].n + ')'; }).join(' · ');
     if (per) h += '<div class="sub">نسخه‌ی فعلی به تفکیک ارز: <span class="n">' + esc(per) + '</span></div>';
+    if (R.F && R.W) {
+      var Fs = R.F, Ws = R.W, ft = function (x) { return x && x.n ? sgn(x.avgR) : '–'; };
+      h += '<h2 style="margin-top:14px">نتیجه‌ی جداگانه‌ی هر استراتژی</h2><div class="sub">هر کدوم با تنظیمات و فیلترهای فعلی، تنهایی اجرا شدن. «ثلث آخر» یعنی ۱/۳ آخر بازه؛ اگه فقط تو اول بازه خوب بوده، احتمالاً شانسیه.</div>';
+      h += '<table style="width:100%;border-collapse:collapse;font-size:13.5px" class="bt"><tr><th></th><th>FVG</th><th>شکار نقدینگی</th></tr>' +
+        btRow('تعداد سیگنال', R.sigF, R.sigW) + btRow('تعداد معامله', Fs.n, Ws.n) + btRow('نرخ برد', pct(Fs.win), pct(Ws.win)) + btRow('میانگین هر معامله (R)', sgn(Fs.avgR), sgn(Ws.avgR)) + btRow('مجموع (R)', sgn(Fs.sumR), sgn(Ws.sumR)) +
+        btRow('ضریب سود (PF)', N(Fs.pf, 2), N(Ws.pf, 2)) + btRow('بیشترین افت (R)', N(Fs.dd, 1), N(Ws.dd, 1)) + btRow('استاپ در ۳ کندل اول', Fs.fastStops, Ws.fastStops) +
+        btRow('ثلث آخر (میانگین R)', Fs.late && Fs.late.n ? sgn(Fs.late.avgR) + ' (' + Fs.late.n + ')' : '–', Ws.late && Ws.late.n ? sgn(Ws.late.avgR) + ' (' + Ws.late.n + ')' : '–') + '</table>';
+      var ps = Object.keys(R.perS || {});
+      if (ps.length) {
+        h += '<div class="sub">به تفکیک ارز، FVG: <span class="n">' + esc(ps.map(function (k) { return k + ' ' + sgn(R.perS[k].F.sumR) + 'R (' + R.perS[k].F.n + ')'; }).join(' · ')) + '</span></div>';
+        h += '<div class="sub">به تفکیک ارز، شکار نقدینگی: <span class="n">' + esc(ps.map(function (k) { return k + ' ' + sgn(R.perS[k].W.sumR) + 'R (' + R.perS[k].W.n + ')'; }).join(' · ')) + '</span></div>';
+      }
+      var sv = [];
+      var judge = function (nm, x) {
+        if (x.n < 20) return nm + ': فقط ' + x.n + ' معامله داشت؛ کمتر از اونیه که بشه قضاوت کرد. ارز یا روز بیشتر انتخاب کن.';
+        if (x.avgR > 0.15 && x.pf > 1.2) return nm + ': روی این بازه سودده بود (میانگین ' + sgn(x.avgR) + 'R، PF ' + (+x.pf).toFixed(2) + (x.late && x.late.n >= 8 ? '؛ ثلث آخر ' + (x.late.avgR > 0 ? 'هم مثبت' : 'منفی') : '') + ').';
+        if (x.avgR <= 0) return nm + ': روی این بازه سودده نبود (میانگین ' + sgn(x.avgR) + 'R).';
+        return nm + ': نتیجه ضعیف و مرزی بود (میانگین ' + sgn(x.avgR) + 'R).';
+      };
+      sv.push(judge('FVG', Fs)); sv.push(judge('شکار نقدینگی', Ws));
+      if (Fs.n >= 20 && Ws.n >= 20) {
+        var df = Fs.avgR - Ws.avgR;
+        sv.push(Math.abs(df) < 0.05 ? 'تفاوت چشمگیری بین دو استراتژی نبود.' : df > 0 ? 'در این بازه استراتژی FVG بهتر از شکار نقدینگی بود.' : 'در این بازه استراتژی شکار نقدینگی بهتر از FVG بود.');
+      }
+      h += '<ul class="why">' + sv.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul>';
+    }
     var v = [];
     if (C.n < 30) v.push('تعداد معامله‌ها (' + C.n + ') کمه و نتیجه قابل‌اعتماد نیست. حداقل حدود ۱۰۰ معامله لازمه؛ ارز یا روز بیشتر انتخاب کن.');
     else if (C.avgR > 0.15 && C.pf > 1.2) v.push('روی این بازه مثبت بوده (میانگین ' + sgn(C.avgR) + 'R). ولی گذشته تضمین آینده نیست.');

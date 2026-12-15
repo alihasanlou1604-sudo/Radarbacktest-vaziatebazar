@@ -1111,7 +1111,7 @@ function fmt(p) {
 function btInit(d, tf, cfg, o) {
   o = o || {};
   var step = (TF_SEC[tf] || 900) * 1000;
-  return { d: d, tf: tf, cfg: cfg, step: step, h4ms: tf === '1d' ? 604800000 : 14400000, strat: o.strat || null, i: 120, p1: 0, p4: 0, open: null, pend: null, trades: [], signals: 0, cancels: 0, used: {}, cool: 0,
+  return { d: d, tf: tf, cfg: cfg, step: step, h4ms: tf === '1d' ? 604800000 : 14400000, strat: o.strat || null, i: 120, p1: 0, p4: 0, open: null, pend: null, trades: [], signals: 0, cancels: 0, used: {}, cool: 0, fn: { bars: 0, fvgSeen: 0, fvgSig: 0, swSeen: 0, swSig: 0 },
     slip: o.slip != null ? o.slip : 0.0002, fee: (cfg.fee || 0) / 100, sym: o.sym || 'X', done: false, total: d.ltf.length - 1 };
 }
 function btPart(S, T, px, frac, slipSide) {
@@ -1163,6 +1163,11 @@ function btAdvance(S, maxN) {
     if (h1.length) h1.push({ t: 0, o: 0, h: 0, l: 0, c: h1[h1.length - 1].c, v: 0 });
     if (h4.length) h4.push({ t: 0, o: 0, h: 0, l: 0, c: h4[h4.length - 1].c, v: 0 });
     var a = analyze({ sym: S.sym, tf: S.tf, ltf: w, h1: h1, h4: h4, cfg: S.cfg, balance: 350, events: [], now: closeT + 1000, btc: null });
+    S.fn.bars++;
+    (a.secs || []).forEach(function (x) {
+      if (x.key === 'fvg') { if (x.fvgRef) S.fn.fvgSeen++; if (x.verdict !== 'none') S.fn.fvgSig++; }
+      else if (x.key === 'sweep') { if (x.swRef) S.fn.swSeen++; if (x.verdict !== 'none') S.fn.swSig++; }
+    });
     if (S.strat) {
       /* اجرای جداگانه‌ی یک استراتژی: فقط سیگنال همان بخش (fvg یا sweep) */
       var sc = null; (a.secs || []).forEach(function (x) { if (x.key === S.strat && x.verdict !== 'none' && x.tps) sc = x; });
@@ -1994,6 +1999,7 @@ function histCandles(b, tf, count, minN) {
     return getJSON('https://fapi.binance.com/fapi/v1/klines?symbol=' + b + 'USDT&interval=' + BN_T[tf] + '&limit=' + lim + (endT ? '&endTime=' + endT : ''), 20000).then(function (d) {
       if (!Array.isArray(d) || !d.length) return;
       var rows = d.map(function (x) { return { t: +x[0], o: +x[1], h: +x[2], l: +x[3], c: +x[4], v: +x[5] }; });
+      if (endT && (rows[rows.length - 1].t > endT || (out.length && rows[0].t >= out[0].t))) throw new Error('سرور/مسیر نت تو پارامتر endTime رو نادیده می‌گیره و تاریخچه‌ی قدیمی‌تر نمی‌ده');
       out = rows.concat(out); endT = rows[0].t - 1;
       if (out.length < count && rows.length >= lim * 0.9) return page();
     });
@@ -2028,7 +2034,7 @@ function runBT() {
     { id: 'F', cfg: cfgB, strat: 'fvg', lbl: 'فقط FVG' },
     { id: 'W', cfg: cfgB, strat: 'sweep', lbl: 'فقط شکار نقدینگی' }
   ];
-  var tr = { A: [], B: [], F: [], W: [] }, sig = { A: 0, B: 0, F: 0, W: 0 }, perCoin = {}, perS = {}, k = 0, t0 = Infinity, t1 = 0;
+  var tr = { A: [], B: [], F: [], W: [] }, sig = { A: 0, B: 0, F: 0, W: 0 }, perCoin = {}, perS = {}, cov = {}, k = 0, t0 = Infinity, t1 = 0;
   function finish(msg) {
     B.run = false;
     if (msg) { B.err = msg; B.prog = ''; return render(); }
@@ -2036,7 +2042,7 @@ function runBT() {
     function late(a) { var L = E.btStats(a.filter(function (t) { return t.t >= split; })); return { n: L.n, avgR: L.avgR }; }
     var rF = E.btStats(tr.F), rW = E.btStats(tr.W);
     rF.late = late(tr.F); rW.late = late(tr.W);
-    B.res = { tf: tf, days: days, coins: coins, A: E.btStats(tr.A), B: E.btStats(tr.B), F: rF, W: rW, sigA: sig.A, sigB: sig.B, sigF: sig.F, sigW: sig.W, per: perCoin, perS: perS, at: Date.now(), f: JSON.parse(JSON.stringify(st.cfg.f || {})) };
+    B.res = { tf: tf, days: days, coins: coins, A: E.btStats(tr.A), B: E.btStats(tr.B), F: rF, W: rW, sigA: sig.A, sigB: sig.B, sigF: sig.F, sigW: sig.W, per: perCoin, perS: perS, cov: cov, at: Date.now(), f: JSON.parse(JSON.stringify(st.cfg.f || {})) };
     st.bt = B.res; save(); B.prog = ''; render();
   }
   function runVariant(d, v, sym) {
@@ -2059,6 +2065,14 @@ function runBT() {
     btData(sym, tf, days).then(function (d) {
       t0 = Math.min(t0, d.ltf[120] ? d.ltf[120].t : d.ltf[0].t); t1 = Math.max(t1, d.ltf[d.ltf.length - 1].t);
       var res = {}, vi = 0;
+      var L0 = d.ltf, fv = [];
+      for (var fi = 120; fi < L0.length; fi++) {
+        /* ATR لحظه‌ای (مثل خود موتور) تا برای ارزی که قیمتش عوض شده هم درست شمرده بشه */
+        var fa = E.atr(L0.slice(Math.max(0, fi - 60), fi + 1), 14), x0 = L0[fi - 2], y0 = L0[fi];
+        if (!fa) continue;
+        if (y0.l > x0.h && (y0.l - x0.h) >= 0.25 * fa) fv.push({ dir: 'bull' }); else if (y0.h < x0.l && (x0.l - y0.h) >= 0.25 * fa) fv.push({ dir: 'bear' });
+      }
+      cov[sym] = { n: L0.length, from: L0[0].t, to: L0[L0.length - 1].t, days: (L0[L0.length - 1].t - L0[0].t) / 864e5, fvgBull: fv.filter(function (x) { return x.dir === 'bull'; }).length, fvgBear: fv.filter(function (x) { return x.dir === 'bear'; }).length };
       function step() {
         if (vi >= V.length) return res;
         var v = V[vi++];
@@ -2069,6 +2083,7 @@ function runBT() {
       if (!res) return finish('متوقف شد.');
       ['A', 'B', 'F', 'W'].forEach(function (id) { tr[id] = tr[id].concat(res[id].trades); sig[id] += res[id].signals; });
       var s2 = E.btStats(res.B.trades); perCoin[sym] = { n: s2.n, sumR: s2.sumR, win: s2.win };
+      cov[sym].fn = res.B.fn;
       var sf = E.btStats(res.F.trades), sw = E.btStats(res.W.trades);
       perS[sym] = { F: { n: sf.n, sumR: sf.sumR, win: sf.win }, W: { n: sw.n, sumR: sw.sumR, win: sw.win } };
       next();
@@ -2169,6 +2184,20 @@ function btCard() {
       btRow('ضریب سود (PF)', N(A.pf, 2), N(C.pf, 2)) + btRow('بیشترین افت (R)', N(A.dd, 1), N(C.dd, 1)) + btRow('استاپ در ۳ کندل اول', A.fastStops, C.fastStops) + '</table>';
     var per = Object.keys(R.per || {}).map(function (k) { return k + ' ' + sgn(R.per[k].sumR) + 'R (' + R.per[k].n + ')'; }).join(' · ');
     if (per) h += '<div class="sub">نسخه‌ی فعلی به تفکیک ارز: <span class="n">' + esc(per) + '</span></div>';
+    if (R.cov) {
+      var need = R.days + 140 / (86400 / E.TF_SEC[R.tf]), dt = function (t) { return new Date(t).toISOString().slice(0, 10); }, short = [];
+      h += '<h2 style="margin-top:14px">اعتبارسنجی داده و پیدا‌کردن FVG</h2><div class="sub">این‌جا می‌بینی اپ واقعاً چه داده‌ای گرفته و چند FVG/شکار توش دیده. «درخواستی» شامل ۱۴۰ کندل گرم‌کردن قبل از شروع تست هم هست.</div>';
+      Object.keys(R.cov).forEach(function (k) {
+        var c = R.cov[k], fn = c.fn || {}, low = c.days < need * 0.9;
+        if (low) short.push(k);
+        h += '<div class="sub" dir="rtl"><b>' + esc(k) + '</b>: ' + c.n + ' کندل · از ' + dt(c.from) + ' تا ' + dt(c.to) + ' · ' + Math.round(c.days) + ' روز (درخواستی ' + Math.round(need) + ')' + (low ? ' ⚠️' : ' ✓') +
+          '<br>FVG پیدا‌شده تو کل داده: ' + (c.fvgBull + c.fvgBear) + ' (' + c.fvgBull + ' صعودی، ' + c.fvgBear + ' نزولی) · کندل تحلیل‌شده: ' + (fn.bars || 0) +
+          '<br>استراتژی FVG: ' + (fn.fvgSeen || 0) + ' بار ناحیه‌ی FVG نزدیک قیمت دید، ' + (fn.fvgSig || 0) + ' بار سیگنال معتبر داد' +
+          ' · شکار نقدینگی: ' + (fn.swSeen || 0) + ' بار شکار دید، ' + (fn.swSig || 0) + ' بار سیگنال معتبر داد</div>';
+      });
+      if (short.length) h += '<div class="banner warn">داده‌ی ' + esc(short.join('، ')) + ' کمتر از بازه‌ی درخواستیه (احتمالاً ارز جدیده یا Binance تاریخچه‌ی بیشتری نداد)؛ پس نتیجه‌ی اون ارز برای کل بازه نیست.</div>';
+      h += '<div class="sub">نکته: «سیگنال معتبر» یعنی امتیاز بالای حداقل و همه‌ی فیلترها قبول کردن؛ ناحیه‌ی FVG فقط وقتی شمرده می‌شه که اندازه‌ش دست‌کم ۰٫۲۵ ATR باشه، پر نشده باشه و کندل بسته‌ی بالاتر/پایین‌تر از اون رد نشده باشه. هر ناحیه یا سطح شکار فقط یک بار معامله می‌شه، پس سیگنال کمتر از دفعات «دیدن» ناحیه‌ست.</div>';
+    }
     if (R.F && R.W) {
       var Fs = R.F, Ws = R.W, ft = function (x) { return x && x.n ? sgn(x.avgR) : '–'; };
       h += '<h2 style="margin-top:14px">نتیجه‌ی جداگانه‌ی هر استراتژی</h2><div class="sub">هر کدوم با تنظیمات و فیلترهای فعلی، تنهایی اجرا شدن. «ثلث آخر» یعنی ۱/۳ آخر بازه؛ اگه فقط تو اول بازه خوب بوده، احتمالاً شانسیه.</div>';
